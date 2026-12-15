@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
-  <link rel="preload" as="image" href="santa.webp?v=9">
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="preload" as="image" href="santa.webp?v=10">
+  <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -37,7 +37,7 @@
         <span class="orn" style="--x:93%;--len:60px;--c:#6fa0f2;--dur:3.2s"></span>
       </div>
       <div class="santa-glow" aria-hidden="true"></div>
-      <img class="hero-santa" src="santa.webp?v=9" alt="" aria-hidden="true" width="720" height="1019" decoding="async">
+      <img class="hero-santa" src="santa.webp?v=10" alt="" aria-hidden="true" width="720" height="1019" decoding="async">
     <section class="hero">
         <div class="badge"><span aria-hidden="true">❄</span> The Anonymous Zone</div>
         <h1>A little mystery.<br><em>A lot of mischief.</em></h1>
@@ -216,6 +216,24 @@
   <footer><span>Conserve Secret Santa <b>2026</b></span><span>Made for a little festive mischief</span></footer>
   <div id="toast" class="toast" role="status"></div>
   <input type="file" id="photoFile" accept="image/*" hidden>
+  <button class="dm-fab" id="dmFab" type="button" aria-label="Private messages" title="Private messages">
+    <span aria-hidden="true">💬</span><span class="dm-badge" id="dmBadge" hidden>0</span>
+  </button>
+  <div class="dm-scrim" id="dmScrim" hidden></div>
+  <aside class="dm" id="dm" hidden aria-label="Private messages">
+    <div class="dm-head">
+      <button class="dm-icon" id="dmBack" type="button" hidden aria-label="Back to chats">←</button>
+      <div class="dm-title" id="dmTitle"></div>
+      <button class="dm-icon" id="dmClose" type="button" aria-label="Close private messages">×</button>
+    </div>
+    <div class="dm-body" id="dmBody"></div>
+    <form class="dm-composer" id="dmForm" hidden>
+      <button class="emoji-btn" type="button" data-for="dmInput" aria-label="Add emoji" title="Add emoji">😊</button>
+      <label class="sr-only" for="dmInput">Private message</label>
+      <input id="dmInput" maxlength="1000" placeholder="Write a private message…" autocomplete="off">
+      <button class="send-btn" type="submit" aria-label="Send private message"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 12l16-8-6 16-2.5-6.5z" fill="currentColor"/></svg></button>
+    </form>
+  </aside>
   <div class="gif-modal" id="gifModal" hidden role="dialog" aria-label="Choose a GIF">
     <div class="gif-sheet">
       <div class="gif-head">
@@ -234,6 +252,6 @@
     <button class="lb-close" type="button" aria-label="Close photo">×</button>
   </div>
 
-  <script type="module" src="app.js?v=9"></script>
+  <script type="module" src="app.js?v=10"></script>
 </body>
 </html>

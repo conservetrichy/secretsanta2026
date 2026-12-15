@@ -520,7 +520,7 @@ footer b { color: var(--green); font-weight: 600; }
 .chat-composer .emoji-btn { height: auto; width: 44px; }
 
 .emoji-pop {
-  position: absolute; z-index: 40; display: grid; gap: 2px; padding: 8px;
+  position: absolute; z-index: 70; display: grid; gap: 2px; padding: 8px;
   background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 14px;
   box-shadow: 0 18px 40px -12px rgba(0,0,0,.75);
   animation: appear .15s ease;
@@ -878,3 +878,87 @@ body.lb-open { overflow: hidden; }
   .pulse-people { flex-direction: column; align-items: stretch; }
   .live-indicator { font-size: 11px; gap: 6px; }
 }
+
+/* ---------- Private messages ---------- */
+.person.can-dm { cursor: pointer; font: inherit; color: inherit; }
+button.person.mini:hover { background: var(--blue-hover); }
+.person-msg {
+  margin-left: auto; width: 34px; height: 34px; flex: none; border-radius: 10px; cursor: pointer; font-size: 15px;
+  background: rgba(24,52,99,.55); border: 1px solid var(--blue-line);
+}
+.person-msg:hover { background: var(--blue-hover); }
+
+.dm-fab {
+  position: fixed; right: 20px; bottom: 20px; z-index: 45; width: 56px; height: 56px; border-radius: 50%; cursor: pointer;
+  display: grid; place-items: center; font-size: 24px; border: 0; color: #fff;
+  background: linear-gradient(135deg, #2bb673, #2a5bd0); box-shadow: 0 12px 30px -10px rgba(43,182,115,.7), 0 0 0 4px rgba(6,11,22,.6);
+  transition: transform .15s;
+}
+.dm-fab:hover { transform: scale(1.06); }
+.dm-badge {
+  position: absolute; top: -2px; right: -2px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 99px;
+  display: grid; place-items: center; font: 700 11px "Inter", sans-serif; color: #fff; background: #e5484d; border: 2px solid var(--bg);
+}
+body.dm-open .dm-fab { display: none; }
+.dm-scrim { position: fixed; inset: 0; z-index: 46; background: rgba(3,6,12,.55); animation: appear .15s ease; }
+.dm {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 47; width: min(400px, 100%);
+  display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--border-strong);
+  box-shadow: -24px 0 60px -20px rgba(0,0,0,.8); animation: slidein .22s cubic-bezier(.2,.8,.2,1);
+}
+@keyframes slidein { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+.dm-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.dm-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.dm-title > strong { font-size: 16px; }
+.dm-title > span { font-size: 12px; color: var(--dim); }
+.dm-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dm-who strong { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-status { font-size: 12px; color: var(--dim); }
+.dm-status.online { color: #6fe0a5; }
+.dm-status.away { color: #f2c46d; }
+.dm-icon { width: 38px; height: 38px; flex: none; border-radius: 10px; cursor: pointer; font-size: 20px; color: var(--text); background: transparent; border: 1px solid var(--border-strong); }
+.dm-icon:hover { background: rgba(24,52,99,.5); }
+.dm .person-av.offline { filter: grayscale(.9) brightness(.7); }
+.dm .person-av.online .person-dot { background: var(--green); }
+.dm .person-av.away .person-dot { background: #f2c46d; }
+.dm .person-av .person-dot { border-color: var(--surface-2); }
+
+.dm-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.dm-empty { margin: auto 0; padding: 20px; text-align: center; color: var(--muted); font-size: 14px; }
+.dm-empty.small { margin: 0; padding: 8px 2px; text-align: left; font-size: 13px; color: var(--dim); }
+.dm-section { margin-top: 6px; font-size: 11px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; color: var(--dim); }
+.dm-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.dm-conv {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; text-align: left; cursor: pointer;
+  border-radius: 12px; font: inherit; color: inherit; background: rgba(6,11,22,.4); border: 1px solid var(--border);
+}
+.dm-conv:hover { border-color: var(--blue-line); }
+.dm-conv.unread { border-color: rgba(43,182,115,.45); background: rgba(43,182,115,.07); }
+.dm-conv-info { flex: 1; min-width: 0; }
+.dm-conv-top { display: flex; justify-content: space-between; gap: 8px; }
+.dm-conv-top strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-conv-top span { font-size: 11px; color: var(--dim); flex: none; }
+.dm-preview { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-conv.unread .dm-preview { color: var(--text); font-weight: 500; }
+.dm-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--green); }
+
+.dm-msg { max-width: 82%; align-self: flex-start; padding: 8px 12px; border-radius: 4px 14px 14px 14px; background: var(--surface-2); border: 1px solid var(--border); }
+.dm-msg.mine { align-self: flex-end; border-radius: 14px 4px 14px 14px; background: var(--blue); border-color: var(--blue-line); }
+.dm-msg p { margin: 0; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dm-time { display: block; margin-top: 3px; font-size: 10px; color: var(--dim); text-align: right; }
+.dm-msg.mine .dm-time { color: #7f97c4; }
+.dm-composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--surface-2); }
+.dm-composer input {
+  flex: 1; min-width: 0; padding: 11px 13px; border-radius: var(--radius-sm); background: var(--bg);
+  border: 1px solid var(--border-strong); color: var(--text); font: 15px "Inter", sans-serif; outline: 0;
+}
+.dm-composer input:focus { border-color: rgba(43,182,115,.5); }
+.dm-composer .emoji-btn { height: auto; }
+@media (max-width: 640px) {
+  .dm { width: 100%; border-left: 0; }
+  .dm-fab { right: 14px; bottom: 14px; width: 52px; height: 52px; }
+}
+
+/* keep the post button on one line next to the media buttons */
+.composer-bottom { gap: 10px; flex-wrap: wrap; }
+.composer-bottom > .btn { white-space: nowrap; margin-left: auto; }

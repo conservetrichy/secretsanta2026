@@ -97,7 +97,13 @@ function closePop() { pop.hidden = true; popAnchor = null; }
 document.addEventListener("click", (e) => {
   if (!pop.hidden && !pop.contains(e.target) && !(popAnchor && popAnchor.contains(e.target))) closePop();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePop(); closeLightbox(); closeGif(); } });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!pop.hidden) { closePop(); return; }
+  if (!$("lightbox").hidden) { closeLightbox(); return; }
+  if (!$("gifModal").hidden) { closeGif(); return; }
+  closeDm();
+});
 addEventListener("resize", closePop);
 
 const emojiItems = EMOJIS.map(e => [e, e]);
@@ -827,13 +833,24 @@ function startPresence() {
 }
 function personRow(id, p, small) {
   const st = statusOf(p), name = safeText(p.nick || "Anonymous", 40);
-  const row = el("div", "person " + st + (small ? " mini" : ""));
+  const canDm = id !== uid;
+  const row = el(small && canDm ? "button" : "div", "person " + st + (small ? " mini" : "") + (canDm ? " can-dm" : ""));
   const av = el("span", "person-av", name.charAt(0).toUpperCase()); av.append(el("i", "person-dot"));
-  if (small) { row.title = `${name} · ${st === "online" ? "online" : "away"}`; row.append(av, el("span", "person-name", name)); return row; }
+  if (small) {
+    if (canDm) { row.type = "button"; row.title = `Message ${name} privately`; row.addEventListener("click", () => openThread(id)); }
+    else row.title = `${name} (you)`;
+    row.append(av, el("span", "person-name", name));
+    return row;
+  }
   const info = el("div", "person-info");
   const n = el("strong", "", name); if (id === uid) n.append(el("em", "you-tag", "You"));
   info.append(n, el("span", "", st === "online" ? "Online now" : st === "away" ? "Away · tab in background" : `Last seen ${fmtAgo(p.lastSeen)}`));
   row.append(av, info);
+  if (canDm) {
+    const b = el("button", "person-msg", "💬"); b.type = "button"; b.title = `Message ${name} privately`; b.setAttribute("aria-label", `Message ${name} privately`);
+    b.addEventListener("click", () => openThread(id));
+    row.append(b);
+  }
   return row;
 }
 function renderPulse() {
@@ -862,8 +879,159 @@ function renderPulse() {
   const list = $("peopleList");
   list.hidden = !peopleOpen;
   if (peopleOpen) list.replaceChildren(...(entries.length ? entries.map(([id, p]) => personRow(id, p, false)) : [el("div", "pulse-empty", "No one has visited yet.")]));
+  refreshDmChrome();
 }
 $("peopleToggle").addEventListener("click", () => { peopleOpen = !peopleOpen; renderPulse(); });
+
+/* ---------- private 1-to-1 messages ---------- */
+let dmIndex = {}, dmWith = null, dmUnsub = null, dmMsgs = {}, dmReady = false;
+const convId = (a, b) => (a < b ? `${a}__${b}` : `${b}__${a}`);
+const dmUnread = (e) => !!(e && e.lastFrom && e.lastFrom !== uid && (e.lastAt || 0) > (e.readAt || 0));
+const nickOf = (id) => safeText(presenceData[id]?.nick || dmIndex[convId(uid, id)]?.nick || "Anonymous", 40);
+const baseTitle = document.title;
+
+function startDMs() {
+  onValue(ref(db, `dmIndex/${uid}`), snap => {
+    const prev = dmIndex; dmIndex = snap.val() || {};
+    if (dmReady) {
+      for (const [cid, e] of Object.entries(dmIndex)) {
+        const before = prev[cid];
+        const isNew = dmUnread(e) && (!before || (before.lastAt || 0) < (e.lastAt || 0));
+        if (isNew && !(dmWith === e.with && !$("dm").hidden && !document.hidden)) toast(`💬 New private message from ${nickOf(e.with)}`);
+      }
+    }
+    dmReady = true;
+    if (dmWith) markDmRead();
+    refreshDmChrome();
+  });
+}
+function refreshDmChrome() {
+  const n = Object.values(dmIndex).filter(dmUnread).length;
+  $("dmBadge").hidden = !n; $("dmBadge").textContent = n > 9 ? "9+" : String(n);
+  $("dmFab").setAttribute("aria-label", n ? `Private messages, ${n} unread` : "Private messages");
+  document.title = n ? `(${n}) ${baseTitle}` : baseTitle;
+  if ($("dm").hidden) return;
+  if (dmWith) renderDmHeader(); else renderInbox();
+}
+function openDm() {
+  if (!db || !uid) { toast("Connect Firebase first. See the README setup guide."); return; }
+  closePop();
+  $("dm").hidden = false; $("dmScrim").hidden = false; document.body.classList.add("dm-open");
+  if (!dmWith) renderInbox();
+}
+function closeDm() {
+  if ($("dm").hidden) return;
+  stopThread();
+  $("dm").hidden = true; $("dmScrim").hidden = true; document.body.classList.remove("dm-open");
+}
+function stopThread() { if (dmUnsub) { dmUnsub(); dmUnsub = null; } dmWith = null; dmMsgs = {}; $("dmForm").hidden = true; $("dmBack").hidden = true; }
+function openThread(other) {
+  if (!nickname) { toast("Pick a nickname first to send private messages."); $("nickInput").focus(); return; }
+  if (!other || other === uid) return;
+  openDm(); stopThread();
+  dmWith = other;
+  $("dmBack").hidden = false; $("dmForm").hidden = false;
+  renderDmHeader();
+  $("dmBody").replaceChildren(el("div", "dm-empty", "Loading…"));
+  const cid = convId(uid, other);
+  dmUnsub = onValue(query(ref(db, `dms/${cid}/messages`), limitToLast(150)), snap => {
+    if (dmWith !== other) return;
+    dmMsgs = snap.val() || {}; renderThread(); markDmRead();
+  }, err => { console.error(err); $("dmBody").replaceChildren(el("div", "dm-empty", "Couldn't load this chat. Check the database rules.")); });
+  $("dmInput").placeholder = `Message ${nickOf(other)}…`;
+  setTimeout(() => $("dmInput").focus(), 60);
+}
+function markDmRead() {
+  const cid = convId(uid, dmWith), e = dmIndex[cid];
+  if (!e || !dmUnread(e) || $("dm").hidden || document.hidden) return;
+  update(ref(db), { [`dmIndex/${uid}/${cid}/readAt`]: Math.max(Date.now(), e.lastAt || 0) }).catch(console.error);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && dmWith) markDmRead(); });
+
+function dmAvatar(id) {
+  const p = presenceData[id] || {}, st = statusOf(p), name = nickOf(id);
+  const av = el("span", "person-av " + st, name.charAt(0).toUpperCase()); av.append(el("i", "person-dot"));
+  return av;
+}
+function renderDmHeader() {
+  const t = $("dmTitle");
+  if (!dmWith) { t.replaceChildren(el("strong", "", "Private messages"), el("span", "", "1-to-1 chats, nicknames only")); return; }
+  const p = presenceData[dmWith] || {}, st = statusOf(p);
+  const wrap = el("div", "dm-who");
+  const info = el("div", "");
+  info.append(el("strong", "", nickOf(dmWith)), el("span", "dm-status " + st, st === "online" ? "Online now" : st === "away" ? "Away" : p.lastSeen ? `Last seen ${fmtAgo(p.lastSeen)}` : "Offline"));
+  wrap.append(dmAvatar(dmWith), info);
+  t.replaceChildren(wrap);
+}
+function renderThread() {
+  const body = $("dmBody");
+  const items = Object.entries(dmMsgs).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+  if (!items.length) {
+    body.replaceChildren(el("div", "dm-empty", `Say hi to ${nickOf(dmWith)} 👋 Only the two of you can see this chat on the site.`));
+    return;
+  }
+  const near = body.scrollHeight - body.scrollTop - body.clientHeight < 120;
+  body.replaceChildren(...items.map(([, m]) => {
+    const mine = m.uid === uid;
+    const b = el("div", "dm-msg" + (mine ? " mine" : ""));
+    b.append(el("p", "", safeText(m.text, 1000)), el("span", "dm-time", formatTime(m.createdAt)));
+    return b;
+  }));
+  if (near || items.length < 12) body.scrollTop = body.scrollHeight;
+}
+function renderInbox() {
+  renderDmHeader();
+  const body = $("dmBody"), out = [];
+  const convs = Object.entries(dmIndex).filter(([, e]) => e && typeof e.with === "string").sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0));
+  const online = Object.entries(presenceData).filter(([id, p]) => id !== uid && p && typeof p.nick === "string" && statusOf(p) !== "offline");
+  if (!nickname) out.push(el("div", "dm-empty", "Pick a nickname first, then tap someone to message them privately."));
+  if (online.length) {
+    out.push(el("div", "dm-section", "Online now · tap to chat"));
+    const chips = el("div", "dm-chips");
+    chips.append(...online.map(([id, p]) => personRow(id, p, true)));
+    out.push(chips);
+  }
+  out.push(el("div", "dm-section", "Your chats"));
+  if (!convs.length) out.push(el("div", "dm-empty small", "No private chats yet."));
+  for (const [, e] of convs) {
+    const row = el("button", "dm-conv" + (dmUnread(e) ? " unread" : "")); row.type = "button";
+    const info = el("div", "dm-conv-info");
+    const top = el("div", "dm-conv-top"); top.append(el("strong", "", nickOf(e.with)), el("span", "", formatTime(e.lastAt)));
+    info.append(top, el("span", "dm-preview", (e.lastFrom === uid ? "You: " : "") + safeText(e.lastText || "", 120)));
+    row.append(dmAvatar(e.with), info);
+    if (dmUnread(e)) row.append(el("i", "dm-dot"));
+    row.addEventListener("click", () => openThread(e.with));
+    out.push(row);
+  }
+  body.replaceChildren(...out);
+}
+async function sendDm(text) {
+  const other = dmWith; if (!other || !nickname) return false;
+  const cid = convId(uid, other), mid = newKey(`dms/${cid}/messages`), now = Date.now();
+  const preview = text.slice(0, 120);
+  const ch = {
+    [`dms/${cid}/messages/${mid}`]: { text, uid, createdAt: now },
+    [`dmIndex/${uid}/${cid}/with`]: other, [`dmIndex/${uid}/${cid}/lastText`]: preview,
+    [`dmIndex/${uid}/${cid}/lastAt`]: now, [`dmIndex/${uid}/${cid}/lastFrom`]: uid, [`dmIndex/${uid}/${cid}/readAt`]: now,
+    [`dmIndex/${other}/${cid}/with`]: uid, [`dmIndex/${other}/${cid}/lastText`]: preview,
+    [`dmIndex/${other}/${cid}/lastAt`]: now, [`dmIndex/${other}/${cid}/lastFrom`]: uid,
+    [`dmIndex/${other}/${cid}/nick`]: nickname,
+  };
+  if (presenceData[other]?.nick) ch[`dmIndex/${uid}/${cid}/nick`] = presenceData[other].nick;
+  try { await update(ref(db), ch); return true; }
+  catch (e) { console.error(e); toast("Couldn't send. Check the database rules."); return false; }
+}
+$("dmFab").addEventListener("click", () => { if ($("dm").hidden) openDm(); else closeDm(); });
+$("dmClose").addEventListener("click", closeDm);
+$("dmScrim").addEventListener("click", closeDm);
+$("dmBack").addEventListener("click", () => { stopThread(); renderInbox(); });
+$("dmForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const v = $("dmInput").value.trim(); if (!v) return;
+  $("dmInput").value = "";
+  if (!(await sendDm(v.slice(0, 1000)))) $("dmInput").value = v;
+  $("dmInput").focus();
+});
 
 /* ---------- GIF picker (GIPHY search + upload your own) ---------- */
 let gifTarget = null, gifTimer = null, gifSeq = 0;
@@ -1002,6 +1170,7 @@ if (!configReady) {
       uid = user.uid;
       setConnection("Connected · Live");
       startPresence();
+      startDMs();
       onValue(ref(db, `users/${uid}/nickname`), snap => {
         nickname = snap.val();
         if (nickname) { showNickDisplay(); setLocked(false); goOnline(); } else { showNickForm(false); setLocked(true); }
