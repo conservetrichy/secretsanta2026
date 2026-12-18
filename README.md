@@ -9,10 +9,13 @@ A responsive, static-hosted Secret Santa community page with:
 - Reply threads on every dare and update
 - Emoji reactions (🎅 😂 🔥 👏 😱 ❤️) and an emoji picker in every text box
 - Team pulse: how many of the team have joined, who is online now and who is away (nicknames only)
+- Profile pictures: fun emoji avatars or an uploaded picture
+- Nicknames with emojis and spaces (2–20 characters)
+- Dare proofs: ✅ Done it! on every dare, plus a Proof Wall tab
 - Private 1-to-1 messages between nicknames (tap someone in Team pulse, or the 💬 button)
 - Voice notes (up to 60 seconds) on dares, updates and replies
 - GIFs on dares, updates, the photo wall and replies: search GIPHY (needs a free key) or upload your own GIF up to 1 MB
-- Photo wall, plus photos on dares, updates and replies (photos are shrunk in the browser to about 140 KB and stored in the Realtime Database, so no paid Storage plan is needed)
+- Photo wall, plus photos on dares, updates and replies. Each post can have up to 4 photos or GIFs together with a voice note (photos are shrunk in the browser to about 140 KB and stored in the Realtime Database, so no paid Storage plan is needed)
 
 ## Important: Firebase is required
 

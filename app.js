@@ -7,12 +7,23 @@ const GIPHY_KEY = String(siteConfig.giphyKey || "").trim();
 const TEAM_SIZE = Math.max(1, Number(siteConfig.teamSize) || 65); // shown as "X of 65 joined"; never a limit
 
 const $ = (id) => document.getElementById(id);
-const NICK_RE = /^[A-Za-z0-9_-]{3,20}$/;
+const NICK_HINT = "2–20 characters. Letters, numbers, spaces and emojis welcome 🎅";
+const cleanNick = (v) => String(v || "").normalize("NFC").replace(/\s+/g, " ").trim();
+function nickProblem(n) {
+  const len = [...n].length;
+  if (len < 2) return "Use at least 2 characters.";
+  if (len > 20) return "Keep it to 20 characters or fewer.";
+  if (/[.#$\[\]\/\\\u0000-\u001f\u007f]/.test(n)) return "Please avoid these characters: . # $ [ ] /";
+  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(n)) return "Add at least one letter, number or emoji.";
+  return "";
+}
+const firstChar = (s) => ([...String(s || "?").trim()][0] || "?").toUpperCase();
 const REACTIONS = [["santa","🎅","Ho ho ho"],["laugh","😂","Funny"],["fire","🔥","Fire"],["clap","👏","Respect"],["wow","😱","No way"],["heart","❤️","Love it"]];
 const EMOJIS = "🎅 🎄 🎁 ❄️ ⛄ 🦌 🔔 ⭐ 🍪 🥛 ✨ 🎉 😂 🤣 😅 😎 😱 🤫 😈 👀 🔥 👏 🙌 ❤️ 💚 💙 🙈 🤝 💪 🏆 😇 🥶".split(" ");
 const SEND_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z" fill="currentColor"/></svg>';
 const MAX_IMG = 190000;        // characters of base64 JPEG kept per photo (~140 KB)
-const MAX_GIF_BYTES = 1000000; // uploaded GIF files up to 1 MB keep their animation
+const MAX_GIF_BYTES = 1000000;
+const MAX_VISUALS = 4;          // photos + GIFs per post, alongside one voice note // uploaded GIF files up to 1 MB keep their animation
 const VOICE_MAX_SEC = 60, VOICE_MAX_BYTES = 270000, VOICE_MAX_CHARS = 380000;
 const GIF_RE = /^https:\/\/media[0-9]?\.giphy\.com\/media\/[A-Za-z0-9._\/-]+$/;
 const PLAY_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>';
@@ -27,7 +38,8 @@ const configReady = firebaseConfig.apiKey !== "YOUR_API_KEY" &&
   firebaseConfig.databaseURL.includes(firebaseConfig.projectId);
 
 let db, uid = null, nickname = null;
-const state = { dares: null, photos: null, updates: null, chat: null, replies: {}, reactions: {} };
+const state = { dares: null, photos: null, updates: null, chat: null, replies: {}, reactions: {}, proofs: {} };
+const openProofs = new Set();
 const cards = { dares: new Map(), photos: new Map(), updates: new Map() };
 const openThreads = new Set();
 let armed = null, armTimer = null;
@@ -102,6 +114,7 @@ document.addEventListener("keydown", (e) => {
   if (!pop.hidden) { closePop(); return; }
   if (!$("lightbox").hidden) { closeLightbox(); return; }
   if (!$("gifModal").hidden) { closeGif(); return; }
+  if (!$("profileModal").hidden) { closeProfile(); return; }
   closeDm();
 });
 addEventListener("resize", closePop);
@@ -127,8 +140,14 @@ document.querySelectorAll(".emoji-btn[data-for]").forEach(b =>
 /* ---------- photos: pick, shrink, attach ---------- */
 const fileInput = $("photoFile");
 let fileTarget = null;
-function pickPhoto(onFile, accept = "image/*") { fileTarget = onFile; fileInput.accept = accept; fileInput.value = ""; fileInput.click(); }
-fileInput.addEventListener("change", () => { const f = fileInput.files && fileInput.files[0]; if (f && fileTarget) fileTarget(f); });
+function pickPhoto(onFile, accept = "image/*", multiple = false) {
+  fileTarget = onFile; fileInput.accept = accept; fileInput.multiple = multiple; fileInput.value = ""; fileInput.click();
+}
+fileInput.addEventListener("change", () => {
+  const files = [...(fileInput.files || [])];
+  if (!fileTarget || !files.length) return;
+  for (const f of (fileInput.multiple ? files : files.slice(0, 1))) fileTarget(f);
+});
 
 async function readImage(file) {
   try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
@@ -242,27 +261,33 @@ function voiceChain(ctx, src, fx) {
 
 let activeRecorder = null;
 function makeAttachment(previewEl) {
-  let current = null, busy = false, rec = null;
+  let visuals = [], voice = null, busy = 0, rec = null, queue = Promise.resolve();
+  const slots = () => {
+    let vis = previewEl.querySelector(":scope > .att-visuals"), vo = previewEl.querySelector(":scope > .att-voice");
+    if (!vis || !vo) { vis = el("div", "att-visuals"); vo = el("div", "att-voice"); previewEl.replaceChildren(vis, vo); }
+    return { vis, vo };
+  };
+  const full = () => visuals.length + busy >= MAX_VISUALS;
   const api = {
-    get: () => current,
-    busy: () => busy || !!rec || choosing,
+    get: () => (visuals.length || voice ? { visuals: [...visuals], voice } : null),
+    busy: () => busy > 0 || !!rec || choosing,
     recording: () => !!rec || choosing,
-    clear() { if (rec) stopRec(true); choosing = false; current = null; draw(); },
-    async add(file) {
+    clear() { if (rec) stopRec(true); choosing = false; visuals = []; voice = null; draw(); },
+    add(file) {
       if (!nickname) { toast("Pick a nickname first."); return; }
-      if (rec) stopRec(true);
-      choosing = false;
-      busy = true; previewEl.hidden = false;
-      previewEl.replaceChildren(el("div", "attach-loading", file.type === "image/gif" ? "Preparing GIF…" : "Preparing photo…"));
-      try { current = { kind: "image", ...(await compressImage(file)) }; }
-      catch (e) { current = null; toast(e.message || "Couldn't use that file."); }
-      busy = false; draw();
+      if (full()) { toast(`You can add up to ${MAX_VISUALS} photos or GIFs per post.`); return; }
+      busy++; draw();
+      queue = queue.then(async () => {
+        try { const img = await compressImage(file); if (visuals.length < MAX_VISUALS) visuals.push({ kind: "image", ...img }); }
+        catch (e) { toast(e.message || "Couldn't use that file."); }
+        busy--; draw();
+      });
+      return queue;
     },
     setGif(g) {
       if (!nickname) { toast("Pick a nickname first."); return; }
-      if (rec) stopRec(true);
-      choosing = false;
-      current = { kind: "gif", url: g.url, title: g.title || "GIF" }; draw();
+      if (full()) { toast(`You can add up to ${MAX_VISUALS} photos or GIFs per post.`); return; }
+      visuals.push({ kind: "gif", url: g.url, title: g.title || "GIF" }); draw();
     },
     record() {
       if (!nickname) { toast("Pick a nickname first."); return; }
@@ -299,7 +324,8 @@ function makeAttachment(previewEl) {
     cancel.addEventListener("click", () => { choosing = false; draw(); });
     const acts = el("div", "fx-actions"); acts.append(go, cancel);
     box.append(head, chips, warn, acts);
-    previewEl.replaceChildren(box);
+    previewEl.hidden = false;
+    slots().vo.replaceChildren(box);
     paint();
   }
   async function startRecording(fx) {
@@ -330,7 +356,6 @@ function makeAttachment(previewEl) {
     let mr;
     try { mr = new MediaRecorder(outStream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 24000 }); }
     catch { mr = new MediaRecorder(outStream); }
-    current = null;
     const r = { mr, stream, ctx, fx, chunks: [], bytes: 0, start: Date.now(), end: 0, cancelled: false, timer: null };
     rec = r; activeRecorder = api;
     mr.ondataavailable = (e) => { if (e.data && e.data.size) { r.chunks.push(e.data); r.bytes += e.data.size; if (r.bytes > VOICE_MAX_BYTES && rec === r) stopRec(false); } };
@@ -357,14 +382,15 @@ function makeAttachment(previewEl) {
       const data = await blobToDataURL(blob);
       if (!data.startsWith("data:audio/")) throw new Error("Couldn't save that recording.");
       if (data.length > VOICE_MAX_CHARS) throw new Error("That recording is too long. Keep it under a minute.");
-      current = { kind: "voice", data, dur: Math.min(dur, VOICE_MAX_SEC), vfx: r.fx };
-    } catch (e) { current = null; toast(e.message || "Couldn't save that recording."); }
+      voice = { data, dur: Math.min(dur, VOICE_MAX_SEC), vfx: r.fx };
+    } catch (e) { toast(e.message || "Couldn't save that recording."); }
     draw();
   }
   function drawRec() {
     if (!rec) return;
     previewEl.hidden = false;
-    let bar = previewEl.querySelector(".rec-bar");
+    const { vo } = slots();
+    let bar = vo.querySelector(".rec-bar");
     if (!bar) {
       bar = el("div", "rec-bar");
       const stop = el("button", "rec-stop", "Stop"); stop.type = "button";
@@ -373,25 +399,37 @@ function makeAttachment(previewEl) {
       cancel.addEventListener("click", () => stopRec(true));
       const f = fxById(rec.fx) || VOICE_FX[0];
       bar.append(el("span", "rec-dot"), el("span", "rec-label", `Recording as ${f.icon} ${f.name}`), el("b", "rec-time", "0:00"), el("span", "rec-max", "/ 1:00"), stop, cancel);
-      previewEl.replaceChildren(bar);
+      vo.replaceChildren(bar);
     }
     bar.querySelector(".rec-time").textContent = fmtDur((Date.now() - rec.start) / 1000, true);
   }
+  function removeBtn(label, onClick) {
+    const x = el("button", "attach-remove", "×"); x.type = "button"; x.setAttribute("aria-label", label); x.title = label;
+    x.addEventListener("click", onClick);
+    return x;
+  }
   function draw() {
-    if (!current) { previewEl.hidden = true; previewEl.replaceChildren(); return; }
+    const active = visuals.length || voice || busy || rec || choosing;
+    if (!active) { previewEl.hidden = true; previewEl.replaceChildren(); return; }
     previewEl.hidden = false;
-    const x = el("button", "attach-remove", "×"); x.type = "button"; x.setAttribute("aria-label", "Remove attachment"); x.title = "Remove";
-    x.addEventListener("click", () => api.clear());
-    if (current.kind === "voice") {
-      const data = current.data, key = "local:" + Math.random().toString(36).slice(2);
+    const { vis, vo } = slots();
+    const tiles = visuals.map((v, i) => {
+      const t = el("div", "att-tile" + (v.kind === "gif" ? " is-gif" : ""));
+      const img = el("img"); img.src = v.kind === "gif" ? v.url : v.data; img.alt = v.kind === "gif" ? "GIF ready to post" : "Photo ready to post";
+      t.append(img, removeBtn(v.kind === "gif" ? "Remove GIF" : "Remove photo", () => { visuals.splice(i, 1); draw(); }));
+      if (v.kind === "gif") t.append(el("span", "gif-tag", "GIF"));
+      return t;
+    });
+    for (let i = 0; i < busy; i++) tiles.push(el("div", "att-tile att-loading", "Preparing…"));
+    vis.replaceChildren(...tiles);
+    vis.hidden = !tiles.length;
+    if (rec || choosing) return;
+    if (voice) {
+      const data = voice.data, key = "local:" + Math.random().toString(36).slice(2);
       const wrap = el("div", "voice-preview");
-      wrap.append(voiceBox(key, async () => data, current.dur, current.vfx), x);
-      previewEl.replaceChildren(wrap);
-      return;
-    }
-    const img = el("img"); img.src = current.kind === "gif" ? current.url : current.data;
-    img.alt = current.kind === "gif" ? "GIF ready to post" : "Photo ready to post";
-    previewEl.replaceChildren(img, x);
+      wrap.append(voiceBox(key, async () => data, voice.dur, voice.vfx), removeBtn("Remove voice note", () => { voice = null; draw(); }));
+      vo.replaceChildren(wrap);
+    } else vo.replaceChildren();
   }
   return api;
 }
@@ -408,7 +446,7 @@ function micButton(attach) {
 function photoButton(attach) {
   const b = el("button", "emoji-btn photo-btn"); b.type = "button"; b.setAttribute("aria-label", "Add photo"); b.title = "Add photo";
   b.textContent = "📷";
-  b.addEventListener("click", () => pickPhoto(f => attach.add(f)));
+  b.addEventListener("click", () => pickPhoto(f => attach.add(f), "image/*", true));
   return b;
 }
 /* drop or paste an image into a box */
@@ -417,12 +455,12 @@ function acceptImages(zone, attach) {
   zone.addEventListener("dragleave", e => { if (!zone.contains(e.relatedTarget)) zone.classList.remove("dragging"); });
   zone.addEventListener("drop", e => {
     zone.classList.remove("dragging");
-    const f = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith("image/"));
-    if (f) { e.preventDefault(); attach.add(f); }
+    const fs = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith("image/"));
+    if (fs.length) { e.preventDefault(); fs.forEach(f => attach.add(f)); }
   });
   zone.addEventListener("paste", e => {
-    const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith("image/"));
-    if (f) { e.preventDefault(); attach.add(f); }
+    const fs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
+    if (fs.length) { e.preventDefault(); fs.forEach(f => attach.add(f)); }
   });
 }
 
@@ -495,10 +533,13 @@ function syncVoice(box) {
 }
 
 /* all media for a post or reply */
+const imageIdsOf = (item) => [item?.img, ...Object.values(item?.imgs || {})].filter(v => typeof v === "string");
+const gifUrlsOf = (item) => [item?.gif, ...Object.values(item?.gifs || {})].filter(v => typeof v === "string" && GIF_RE.test(v));
 function mediaNodes(item, size) {
   const out = [];
-  if (typeof item.img === "string") out.push(mediaBox(item.img, size));
-  if (typeof item.gif === "string" && GIF_RE.test(item.gif)) out.push(gifBox(item.gif, size));
+  const nodes = [...imageIdsOf(item).map(id => mediaBox(id, size)), ...gifUrlsOf(item).map(u => gifBox(u, size))].slice(0, MAX_VISUALS);
+  if (nodes.length === 1) out.push(nodes[0]);
+  else if (nodes.length > 1) { const g = el("div", `media-grid n${nodes.length} ${size || ""}`); g.append(...nodes); out.push(g); }
   if (typeof item.voice === "string") out.push(voiceBox("db:" + item.voice, () => loadAudio(item.voice), item.dur, item.vfx));
   return out;
 }
@@ -540,19 +581,26 @@ async function savePost(path, fields, attach, postId) {
   const post = { ...fields, uid, alias: nickname, createdAt: now };
   const changes = {};
   const m = attach && attach.get();
-  if (m && m.kind === "image") {
-    const imgId = newKey("images");
-    const node = { data: m.data, uid, createdAt: now, post: postId || id };
-    if (m.w && m.h) { node.w = m.w; node.h = m.h; }
-    changes[`images/${imgId}`] = node;
-    post.img = imgId;
-  } else if (m && m.kind === "voice") {
-    const vId = newKey("audio");
-    changes[`audio/${vId}`] = { data: m.data, dur: m.dur, uid, createdAt: now, post: postId || id };
-    post.voice = vId; post.dur = m.dur;
-    if (fxById(m.vfx)) { changes[`audio/${vId}`].vfx = m.vfx; post.vfx = m.vfx; }
-  } else if (m && m.kind === "gif") {
-    post.gif = m.url;
+  if (m) {
+    const imgs = {}, gifs = {};
+    let ni = 0, ng = 0;
+    for (const v of m.visuals.slice(0, MAX_VISUALS)) {
+      if (v.kind === "image") {
+        const imgId = newKey("images");
+        const node = { data: v.data, uid, createdAt: now, post: postId || id };
+        if (v.w && v.h) { node.w = v.w; node.h = v.h; }
+        changes[`images/${imgId}`] = node;
+        imgs[ni++] = imgId;
+      } else if (v.kind === "gif") gifs[ng++] = v.url;
+    }
+    if (ni) post.imgs = imgs;
+    if (ng) post.gifs = gifs;
+    if (m.voice) {
+      const vId = newKey("audio");
+      changes[`audio/${vId}`] = { data: m.voice.data, dur: m.voice.dur, uid, createdAt: now, post: postId || id };
+      post.voice = vId; post.dur = m.voice.dur;
+      if (fxById(m.voice.vfx)) { changes[`audio/${vId}`].vfx = m.voice.vfx; post.vfx = m.voice.vfx; }
+    }
   }
   changes[`${path}/${id}`] = post;
   await update(ref(db), changes);
@@ -601,7 +649,7 @@ async function sendReply(postId, text, attach) {
 }
 function replyRow(postId, rid, r) {
   const mine = uid && r.uid === uid;
-  const name = safeText(r.alias || "Anonymous", 40);
+  const name = safeText(r.alias || "Anonymous", 60);
   const row = el("div", "reply" + (mine ? " mine" : ""));
   const box = el("div", "reply-body");
   const head = el("div", "reply-head");
@@ -613,16 +661,66 @@ function replyRow(postId, rid, r) {
   box.append(...mediaNodes(r, "small"));
   if (mine) box.append(deleteButton(`reply:${postId}:${rid}`, () => {
     const ch = { [`replies/${postId}/${rid}`]: null };
-    if (typeof r.img === "string") ch[`images/${r.img}`] = null;
+    for (const i of imageIdsOf(r)) ch[`images/${i}`] = null;
     if (typeof r.voice === "string") ch[`audio/${r.voice}`] = null;
     return update(ref(db), ch);
   }));
-  row.append(el("span", "reply-avatar", name.charAt(0).toUpperCase()), box);
+  row.append(avatarEl(r.uid, name, "reply-avatar"), box);
   return row;
 }
 
+/* ---------- dare proofs ---------- */
+async function sendProof(dareId, text, attach) {
+  if (!db || !uid) { toast("Connect Firebase first. See the README setup guide."); return false; }
+  if (!nickname) { toast("Pick a nickname first."); $("nickInput").focus(); return false; }
+  if (attach.busy()) { toast(attach.recording() ? "Finish or cancel the voice note first." : "Hold on, the photo is still being prepared."); return false; }
+  if (!text && !attach.get()) { toast("Add a photo, GIF, voice note or a few words as proof."); return false; }
+  try {
+    await savePost(`proofs/${dareId}`, text ? { text: text.slice(0, 300) } : {}, attach, dareId);
+    attach.clear(); toast("Proof posted! ✅ Legend.");
+    return true;
+  } catch (error) { console.error(error); toast("Could not post proof. Check database rules."); return false; }
+}
+function proofRow(dareId, pid, r) {
+  const row = replyRow(dareId, pid, r);
+  row.classList.add("proof");
+  const del = row.querySelector(".delete-btn");
+  if (del) {
+    const fresh = deleteButton(`proof:${dareId}:${pid}`, () => {
+      const ch = { [`proofs/${dareId}/${pid}`]: null };
+      for (const i of imageIdsOf(r)) ch[`images/${i}`] = null;
+      if (typeof r.voice === "string") ch[`audio/${r.voice}`] = null;
+      return update(ref(db), ch);
+    });
+    del.replaceWith(fresh);
+  }
+  const head = row.querySelector(".reply-head strong");
+  if (head) head.prepend(el("span", "proof-tick", "✅"));
+  return row;
+}
+function miniComposer(placeholderHint, maxLen, onSend) {
+  const preview = el("div", "attach-preview small"); preview.hidden = true;
+  const attach = makeAttachment(preview);
+  const form = el("form", "reply-form");
+  const input = el("input"); input.maxLength = maxLen; input.autocomplete = "off"; input.setAttribute("aria-label", placeholderHint);
+  const send = el("button", "send-btn small"); send.type = "submit"; send.setAttribute("aria-label", "Send"); send.innerHTML = SEND_SVG;
+  const tools = el("div", "reply-tools");
+  tools.append(emojiButton(input), photoButton(attach), gifButton(attach), micButton(attach));
+  form.append(tools, input, send);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text && !attach.get()) return;
+    send.disabled = true;
+    if (await onSend(text, attach)) input.value = "";
+    send.disabled = !nickname; input.focus();
+  });
+  lockWithin(form, !nickname);
+  return { preview, form, input, attach };
+}
+
 /* ---------- posts (kept in place so reply boxes keep their text) ---------- */
-function buildCard(id) {
+function buildCard(id, kind) {
   const card = el("article", "feed-card");
   const meta = el("div", "card-meta"), who = el("strong"), time = el("span");
   meta.append(who, time);
@@ -651,20 +749,29 @@ function buildCard(id) {
   thread.append(list, preview, form);
   card.append(meta, body, mediaSlot, actions, thread);
   card._parts = { who, time, body, mediaSlot, actions, thread, list, input, img: null };
+  if (kind === "dares") {
+    const proofBox = el("div", "thread proof-thread"); proofBox.hidden = true;
+    const plist = el("div", "replies");
+    const pc = miniComposer("Add your proof", 300, (text, a) => sendProof(id, text, a));
+    acceptImages(proofBox, pc.attach);
+    const phead = el("div", "proof-head", "✅ Proofs: show you did this dare with a photo, GIF, voice note or a few words.");
+    proofBox.append(phead, plist, pc.preview, pc.form);
+    card.append(proofBox);
+    Object.assign(card._parts, { proofBox, plist, pinput: pc.input });
+  }
   lockWithin(form, !nickname);
   return card;
 }
 function updateCard(kind, card, id, item) {
   const p = card._parts, mine = !!(uid && item.uid === uid);
   card.classList.toggle("mine", mine);
-  p.who.textContent = safeText(item.alias || "Anonymous", 40);
+  p.who.replaceChildren(avatarEl(item.uid, item.alias || "Anonymous", "card-av"), el("span", "who-name", safeText(item.alias || "Anonymous", 60)));
   if (mine) p.who.append(el("em", "you-tag", "You"));
   p.time.textContent = formatTime(item.createdAt);
   p.body.textContent = safeText(item.text);
   p.body.hidden = !item.text;
-  const img = typeof item.img === "string" ? item.img : null;
-  const sig = `${img}|${item.gif || ""}|${item.voice || ""}`;
-  card.classList.toggle("has-photo", !!(img || item.gif));
+  const sig = JSON.stringify([imageIdsOf(item), gifUrlsOf(item), item.voice || ""]);
+  card.classList.toggle("has-photo", !!(imageIdsOf(item).length || gifUrlsOf(item).length));
   if (p.img !== sig) { p.img = sig; p.mediaSlot.replaceChildren(...mediaNodes(item, kind === "photos" ? "large" : "")); }
 
   const replies = Object.entries(state.replies?.[id] || {}).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
@@ -677,12 +784,29 @@ function updateCard(kind, card, id, item) {
     if (openThreads.has(id) && nickname) p.input.focus();
   });
   const acts = [reactionRow(id), rb];
+  let proofs = [];
+  if (kind === "dares") {
+    proofs = Object.entries(state.proofs?.[id] || {}).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+    const pOpen = openProofs.has(id);
+    const iDid = proofs.some(([, r]) => r.uid === uid);
+    const pb = el("button", "proof-btn" + (pOpen ? " open" : "") + (iDid ? " done" : ""),
+      proofs.length ? `✅ ${proofs.length} done${iDid ? " · incl. you" : ""}` : "✅ Done it!");
+    pb.type = "button"; pb.setAttribute("aria-expanded", String(pOpen));
+    pb.title = "Show or add proof that you completed this dare";
+    pb.addEventListener("click", () => {
+      if (openProofs.has(id)) openProofs.delete(id); else openProofs.add(id);
+      renderAll();
+      if (openProofs.has(id) && nickname) p.pinput.focus();
+    });
+    acts.push(pb);
+  }
   if (mine) acts.push(deleteButton(`${kind}:${id}`, () => {
     const ch = { [`${kind}/${id}`]: null, [`replies/${id}`]: null, [`reactions/${id}`]: null };
-    if (img) ch[`images/${img}`] = null;
+    if (kind === "dares") ch[`proofs/${id}`] = null;
+    for (const i of imageIdsOf(item)) ch[`images/${i}`] = null;
     if (typeof item.voice === "string") ch[`audio/${item.voice}`] = null;
-    for (const [, r] of replies) {
-      if (typeof r.img === "string") ch[`images/${r.img}`] = null;
+    for (const [, r] of [...replies, ...proofs]) {
+      for (const i of imageIdsOf(r)) ch[`images/${i}`] = null;
       if (typeof r.voice === "string") ch[`audio/${r.voice}`] = null;
     }
     return update(ref(db), ch);
@@ -696,6 +820,12 @@ function updateCard(kind, card, id, item) {
       : [el("div", "reply-empty", "No replies yet. Be the first!")]));
   }
   p.input.placeholder = nickname ? `Reply as ${nickname}…` : "Pick a nickname to reply…";
+  if (kind === "dares") {
+    const pOpen = openProofs.has(id);
+    p.proofBox.hidden = !pOpen;
+    if (pOpen) p.plist.replaceChildren(...(proofs.length ? proofs.map(([pid, r]) => proofRow(id, pid, r)) : [el("div", "reply-empty", "Nobody has done this one yet. Be the first! 🏆")]));
+    p.pinput.placeholder = nickname ? "Describe your proof (optional with a photo/voice)…" : "Pick a nickname to add proof…";
+  }
 }
 function renderFeed(kind) {
   const cfg = FEEDS[kind], feed = $(cfg.feed), map = cards[kind];
@@ -709,10 +839,10 @@ function renderFeed(kind) {
   }
   feed.querySelectorAll(".empty-state").forEach(n => n.remove());
   const keep = new Set(entries.map(([id]) => id));
-  for (const [id, c] of map) if (!keep.has(id)) { c.remove(); map.delete(id); openThreads.delete(id); }
+  for (const [id, c] of map) if (!keep.has(id)) { c.remove(); map.delete(id); openThreads.delete(id); openProofs.delete(id); }
   entries.forEach(([id, item], i) => {
     let c = map.get(id);
-    if (!c) { c = buildCard(id); map.set(id, c); }
+    if (!c) { c = buildCard(id, kind); map.set(id, c); }
     updateCard(kind, c, id, item);
     if (feed.children[i] !== c) feed.insertBefore(c, feed.children[i] || null);
   });
@@ -727,7 +857,8 @@ function renderChat() {
   feed.replaceChildren(...entries.map(([id, item]) => {
     const mine = uid && item.uid === uid;
     const bubble = el("div", "chat-bubble" + (mine ? " mine" : ""));
-    const name = el("div", "chat-name", safeText(item.alias || "Anonymous", 40) + (mine ? " · You" : ""));
+    const name = el("div", "chat-name");
+    name.append(avatarEl(item.uid, item.alias || "Anonymous", "chat-av"), el("span", "", safeText(item.alias || "Anonymous", 60) + (mine ? " · You" : "")));
     const body = el("p", "", safeText(item.text));
     const foot = el("div", "chat-time");
     if (mine) foot.append(deleteButton(`chat:${id}`, () => remove(ref(db, `chat/${id}`))));
@@ -738,7 +869,36 @@ function renderChat() {
   if (nearBottom || entries.length < 8) feed.scrollTop = feed.scrollHeight;
 }
 
-function renderAll() { renderFeed("dares"); renderFeed("photos"); renderFeed("updates"); renderChat(); }
+function renderProofWall() {
+  const feed = $("proofFeed");
+  const all = [];
+  for (const [dareId, group] of Object.entries(state.proofs || {})) {
+    const dare = state.dares?.[dareId];
+    if (!dare || !group) continue;
+    for (const [pid, r] of Object.entries(group)) if (r && typeof r === "object") all.push({ dareId, pid, r, dare });
+  }
+  all.sort((a, b) => (b.r.createdAt || 0) - (a.r.createdAt || 0));
+  $("proofTotal").textContent = plural(all.length, "proof", "proofs");
+  const doers = new Set(all.map(x => x.r.uid));
+  $("proofDoers").textContent = doers.size ? `${plural(doers.size, "person has", "people have")} completed dares` : "";
+  if (!all.length) { feed.innerHTML = '<div class="empty-state">No proofs yet. Open a dare and tap ✅ Done it! to post the first one.</div>'; return; }
+  feed.replaceChildren(...all.slice(0, 80).map(({ dareId, pid, r, dare }) => {
+    const card = el("article", "feed-card proof-card");
+    const ctx = el("button", "proof-ctx"); ctx.type = "button";
+    ctx.append(el("span", "proof-ctx-label", "🎯 Dare"), el("span", "proof-ctx-text", safeText(dare.text || (dare.voice ? "🎤 Voice dare" : (imageIdsOf(dare).length || gifUrlsOf(dare).length) ? "📷 Photo dare" : "Dare"), 140)));
+    ctx.title = "Open this dare";
+    ctx.addEventListener("click", () => {
+      openProofs.add(dareId);
+      document.querySelector('.tab[data-panel="wallPanel"]').click();
+      renderAll();
+      const c = cards.dares.get(dareId);
+      if (c) { c.scrollIntoView({ behavior: "smooth", block: "center" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 1600); }
+    });
+    card.append(ctx, proofRow(dareId, pid, r));
+    return card;
+  }));
+}
+function renderAll() { renderFeed("dares"); renderFeed("photos"); renderFeed("updates"); renderChat(); renderProofWall(); }
 
 /* ---------- nickname & locking ---------- */
 const MAIN_INPUTS = ["dareInput", "updateInput", "chatInput", "photoCaption"];
@@ -757,21 +917,23 @@ function setLocked(locked) {
 }
 
 const setNickHint = (message, error=false) => { $("nickHint").textContent = message; $("nickHint").classList.toggle("error", error); };
+$("nickEmoji").addEventListener("click", () => openPop($("nickEmoji"), emojiItems, emo => insertEmoji($("nickInput"), emo)));
 const showNickForm = (editing=false) => {
   $("nickForm").hidden = false; $("nickDisplay").hidden = true; $("nickCancel").hidden = !editing;
   $("nickTitle").textContent = editing ? "Change your nickname" : "Pick your nickname";
-  setNickHint("3–20 characters: letters, numbers, _ or -");
+  setNickHint(NICK_HINT);
   if (editing) { $("nickInput").value = nickname; $("nickInput").focus(); $("nickInput").select(); }
 };
 const showNickDisplay = () => {
   $("nickForm").hidden = true; $("nickDisplay").hidden = false;
-  $("nickName").textContent = nickname; $("nickAvatar").textContent = nickname.charAt(0).toUpperCase();
+  $("nickName").textContent = nickname; paintAvatar($("nickAvatar"), uid, nickname);
 };
 
 $("nickForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const name = $("nickInput").value.trim();
-  if (!NICK_RE.test(name)) { setNickHint("Use 3–20 letters, numbers, _ or - (no spaces).", true); return; }
+  const name = cleanNick($("nickInput").value);
+  const problem = nickProblem(name);
+  if (problem) { setNickHint(problem, true); return; }
   if (!db || !uid) { toast("Connect Firebase first. See the README setup guide."); return; }
   if (name === nickname) { showNickDisplay(); return; }
   const newK = name.toLowerCase(), oldK = nickname ? nickname.toLowerCase() : null;
@@ -787,7 +949,7 @@ $("nickForm").addEventListener("submit", async (e) => {
 });
 $("nickChange").addEventListener("click", () => showNickForm(true));
 $("nickCancel").addEventListener("click", () => { if (nickname) showNickDisplay(); });
-$("nickInput").addEventListener("input", () => setNickHint("3–20 characters: letters, numbers, _ or -"));
+$("nickInput").addEventListener("input", () => setNickHint(NICK_HINT));
 
 /* ---------- Team pulse: who joined, who is online (nicknames only) ---------- */
 let presenceData = {}, nickCount = 0, connKey = null, connected = false, peopleOpen = false;
@@ -826,16 +988,22 @@ function setAway() {
 }
 function startPresence() {
   onValue(ref(db, ".info/connected"), snap => { connected = snap.val() === true; if (connected) goOnline(); });
-  onValue(ref(db, "presence"), snap => { presenceData = snap.val() || {}; renderPulse(); });
+  let avSig = "";
+  onValue(ref(db, "presence"), snap => {
+    presenceData = snap.val() || {};
+    const sig = Object.entries(presenceData).map(([k, p]) => k + "=" + (p && p.av || "")).sort().join(",");
+    renderPulse();
+    if (sig !== avSig) { avSig = sig; renderAll(); if (nickname) paintAvatar($("nickAvatar"), uid, nickname); }
+  });
   onValue(ref(db, "nicknames"), snap => { const v = snap.val(); nickCount = v ? Object.keys(v).length : 0; renderPulse(); });
   document.addEventListener("visibilitychange", setAway);
   setInterval(renderPulse, 60000);
 }
 function personRow(id, p, small) {
-  const st = statusOf(p), name = safeText(p.nick || "Anonymous", 40);
+  const st = statusOf(p), name = safeText(p.nick || "Anonymous", 60);
   const canDm = id !== uid;
   const row = el(small && canDm ? "button" : "div", "person " + st + (small ? " mini" : "") + (canDm ? " can-dm" : ""));
-  const av = el("span", "person-av", name.charAt(0).toUpperCase()); av.append(el("i", "person-dot"));
+  const av = avatarEl(id, name, "person-av"); av.append(el("i", "person-dot"));
   if (small) {
     if (canDm) { row.type = "button"; row.title = `Message ${name} privately`; row.addEventListener("click", () => openThread(id)); }
     else row.title = `${name} (you)`;
@@ -883,11 +1051,135 @@ function renderPulse() {
 }
 $("peopleToggle").addEventListener("click", () => { peopleOpen = !peopleOpen; renderPulse(); });
 
+/* ---------- profile pictures: fun avatars or an uploaded picture ---------- */
+const AV_EMOJIS = "🦊 🐻 🐼 🐨 🐯 🦁 🐸 🐵 🦄 🐧 🐙 🦉 🐶 🐱 🐭 🐰 🦖 👻 🤖 👽 🎅 🤶 ⛄ 🦌 🎄 🍪 🧁 🍕 🌶️ ☕ 🎧 🚀".split(" ");
+const AV_COLORS = [["#2bb673","#6fa0f2"],["#ff7b7b","#f2c46d"],["#a98bff","#6fa0f2"],["#ffb347","#ff6f61"],["#4ad6d0","#8f7bd8"],["#f08bd9","#f5576c"],["#43e97b","#2bb673"],["#5b8def","#183463"]];
+const avGrad = (i) => { const c = AV_COLORS[Math.abs(Number(i) || 0) % AV_COLORS.length]; return `linear-gradient(135deg, ${c[0]}, ${c[1]})`; };
+function parseAv(av) {
+  if (typeof av !== "string") return null;
+  if (av.startsWith("e:")) { const parts = av.slice(2).split(":"); const color = Number(parts.pop()); return { kind: "emoji", emoji: parts.join(":"), color }; }
+  if (av.startsWith("p:")) return { kind: "photo", ver: av.slice(2) };
+  return null;
+}
+const avPhotoMem = new Map();
+function avatarPhoto(id, ver) {
+  const key = id + "|" + ver;
+  if (avPhotoMem.has(key)) return avPhotoMem.get(key);
+  const pr = (async () => {
+    try { const c = localStorage.getItem("ss-av-" + id); if (c && c.startsWith(ver + "|")) return c.slice(ver.length + 1); } catch {}
+    try {
+      const snap = await get(ref(db, `avatars/${id}`)); const v = snap.val();
+      if (!v || typeof v.data !== "string") return null;
+      try { localStorage.setItem("ss-av-" + id, String(v.v) + "|" + v.data); } catch {}
+      return v.data;
+    } catch (e) { console.error(e); return null; }
+  })();
+  avPhotoMem.set(key, pr);
+  return pr;
+}
+/* paint an avatar into an element that may also hold a status dot */
+function paintAvatar(box, id, name, override) {
+  let face = box.querySelector(":scope > .av-face");
+  if (!face) { face = el("span", "av-face"); box.prepend(face); }
+  const a = override !== undefined ? parseAv(override) : parseAv(presenceData[id]?.av);
+  box.classList.remove("emoji-av", "photo-av");
+  face.style.backgroundImage = ""; box.style.background = "";
+  if (a && a.kind === "emoji" && a.emoji) { face.textContent = a.emoji; box.style.background = avGrad(a.color); box.classList.add("emoji-av"); return; }
+  face.textContent = firstChar(name);
+  if (a && a.kind === "photo" && id) {
+    const want = a.ver;
+    box.dataset.avVer = want;
+    avatarPhoto(id, want).then(data => {
+      if (!data || box.dataset.avVer !== want || !/^data:image\/jpeg;base64,/.test(data)) return;
+      face.textContent = ""; face.style.backgroundImage = `url("${data}")`; box.classList.add("photo-av");
+    });
+  } else delete box.dataset.avVer;
+}
+function avatarEl(id, name, cls = "") {
+  const box = el("span", "av " + cls);
+  paintAvatar(box, id, name);
+  return box;
+}
+
+/* profile editor */
+let profDraft = null;
+function openProfile() {
+  if (!nickname) { toast("Pick a nickname first."); $("nickInput").focus(); return; }
+  const cur = parseAv(presenceData[uid]?.av);
+  profDraft = cur && cur.kind === "emoji" ? { kind: "emoji", emoji: cur.emoji, color: cur.color }
+    : cur && cur.kind === "photo" ? { kind: "photo-current" } : { kind: "none", color: 0 };
+  $("avGrid").replaceChildren(...AV_EMOJIS.map(e => {
+    const b = el("button", "av-pick", e); b.type = "button"; b.dataset.emoji = e; b.setAttribute("aria-label", `Use ${e} avatar`);
+    b.addEventListener("click", () => { profDraft = { kind: "emoji", emoji: e, color: profDraft.color ?? 0 }; drawProfile(); });
+    return b;
+  }));
+  $("avColors").replaceChildren(...AV_COLORS.map((c, i) => {
+    const b = el("button", "av-color"); b.type = "button"; b.style.background = avGrad(i); b.dataset.i = i; b.setAttribute("aria-label", `Colour ${i + 1}`);
+    b.addEventListener("click", () => { if (profDraft.kind !== "emoji") profDraft = { kind: "emoji", emoji: profDraft.emoji || AV_EMOJIS[0], color: i }; else profDraft.color = i; drawProfile(); });
+    return b;
+  }));
+  $("profileName").textContent = nickname;
+  $("profileModal").hidden = false; document.body.classList.add("lb-open");
+  drawProfile();
+}
+function closeProfile() { if ($("profileModal").hidden) return; $("profileModal").hidden = true; document.body.classList.remove("lb-open"); profDraft = null; }
+function drawProfile() {
+  const prev = $("profilePreview");
+  if (profDraft.kind === "emoji") paintAvatar(prev, uid, nickname, `e:${profDraft.emoji}:${profDraft.color}`);
+  else if (profDraft.kind === "photo-new") {
+    paintAvatar(prev, uid, nickname, null);
+    const face = prev.querySelector(".av-face"); face.textContent = ""; face.style.backgroundImage = `url("${profDraft.data}")`; prev.classList.add("photo-av");
+  } else if (profDraft.kind === "photo-current") paintAvatar(prev, uid, nickname);
+  else paintAvatar(prev, uid, nickname, null);
+  $("avGrid").querySelectorAll(".av-pick").forEach(b => b.classList.toggle("on", profDraft.kind === "emoji" && b.dataset.emoji === profDraft.emoji));
+  $("avColors").querySelectorAll(".av-color").forEach(b => b.classList.toggle("on", profDraft.kind === "emoji" && Number(b.dataset.i) === profDraft.color));
+  $("avPhotoWarn").hidden = !(profDraft.kind === "photo-new" || profDraft.kind === "photo-current");
+}
+async function squareAvatar(file) {
+  if (!file || !/^image\//.test(file.type)) throw new Error("Please choose an image file.");
+  if (file.size > 30e6) throw new Error("That picture is too large.");
+  const src = await readImage(file);
+  const side = Math.min(src.width, src.height), sx = (src.width - side) / 2, sy = (src.height - side) / 2;
+  for (const [px, q] of [[160, .8], [128, .75], [112, .68], [96, .62]]) {
+    const c = document.createElement("canvas"); c.width = c.height = px;
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, px, px);
+    ctx.drawImage(src, sx, sy, side, side, 0, 0, px, px);
+    const data = c.toDataURL("image/jpeg", q);
+    if (data.length <= 30000) return data;
+  }
+  throw new Error("Couldn't shrink that picture enough.");
+}
+$("avUpload").addEventListener("click", () => pickPhoto(async (f) => {
+  try { const data = await squareAvatar(f); profDraft = { kind: "photo-new", data }; drawProfile(); }
+  catch (e) { toast(e.message || "Couldn't use that picture."); }
+}));
+$("avReset").addEventListener("click", () => { profDraft = { kind: "none", color: 0 }; drawProfile(); });
+$("profileClose").addEventListener("click", closeProfile);
+$("profileModal").addEventListener("click", e => { if (e.target === $("profileModal")) closeProfile(); });
+$("profileSave").addEventListener("click", async () => {
+  if (!db || !uid || !nickname || !profDraft) return;
+  const ch = { [`presence/${uid}/nick`]: nickname };
+  if (profDraft.kind === "emoji") ch[`presence/${uid}/av`] = `e:${profDraft.emoji}:${profDraft.color}`;
+  else if (profDraft.kind === "photo-new") {
+    const v = Date.now();
+    ch[`avatars/${uid}`] = { data: profDraft.data, v };
+    ch[`presence/${uid}/av`] = "p:" + v;
+    try { localStorage.setItem("ss-av-" + uid, v + "|" + profDraft.data); } catch {}
+  } else if (profDraft.kind === "none") { ch[`presence/${uid}/av`] = null; ch[`avatars/${uid}`] = null; }
+  else { closeProfile(); return; }
+  $("profileSave").disabled = true;
+  try { await update(ref(db), ch); toast("Profile picture updated. ✨"); closeProfile(); }
+  catch (e) { console.error(e); toast("Couldn't save your picture. Check the database rules."); }
+  finally { $("profileSave").disabled = false; }
+});
+$("nickAvatarBtn").addEventListener("click", openProfile);
+$("editDp").addEventListener("click", openProfile);
+
 /* ---------- private 1-to-1 messages ---------- */
 let dmIndex = {}, dmWith = null, dmUnsub = null, dmMsgs = {}, dmReady = false;
 const convId = (a, b) => (a < b ? `${a}__${b}` : `${b}__${a}`);
 const dmUnread = (e) => !!(e && e.lastFrom && e.lastFrom !== uid && (e.lastAt || 0) > (e.readAt || 0));
-const nickOf = (id) => safeText(presenceData[id]?.nick || dmIndex[convId(uid, id)]?.nick || "Anonymous", 40);
+const nickOf = (id) => safeText(presenceData[id]?.nick || dmIndex[convId(uid, id)]?.nick || "Anonymous", 60);
 const baseTitle = document.title;
 
 function startDMs() {
@@ -950,7 +1242,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && dm
 
 function dmAvatar(id) {
   const p = presenceData[id] || {}, st = statusOf(p), name = nickOf(id);
-  const av = el("span", "person-av " + st, name.charAt(0).toUpperCase()); av.append(el("i", "person-dot"));
+  const av = avatarEl(id, name, "person-av " + st); av.append(el("i", "person-dot"));
   return av;
 }
 function renderDmHeader() {
@@ -1100,7 +1392,7 @@ const photoAttach = makeAttachment($("photoPreview"));
 document.querySelectorAll("[data-attach]").forEach(b => {
   const a = { dare: dareAttach, update: updateAttach, photo: photoAttach }[b.dataset.attach];
   const kind = b.dataset.kind || "photo";
-  b.addEventListener("click", () => kind === "gif" ? openGif(a) : kind === "voice" ? a.record() : pickPhoto(f => a.add(f)));
+  b.addEventListener("click", () => kind === "gif" ? openGif(a) : kind === "voice" ? a.record() : pickPhoto(f => a.add(f), "image/*", true));
 });
 acceptImages($("dareForm"), dareAttach);
 acceptImages($("updateForm"), updateAttach);
@@ -1113,7 +1405,7 @@ async function submit(path, textValue, attach, { textRequired = true, photoRequi
   const text = textValue.trim();
   const media = attach && attach.get();
   if (attach && attach.busy()) { toast(attach.recording() ? "Finish or cancel the voice note first." : "Hold on, the photo is still being prepared."); return false; }
-  if (photoRequired && !(media && (media.kind === "image" || media.kind === "gif"))) { toast("Choose a photo or GIF first."); return false; }
+  if (photoRequired && !(media && media.visuals.length)) { toast("Choose a photo or GIF first."); return false; }
   if (!text && (textRequired || !media)) { if (media) toast("Add a few words to go with it."); return false; }
   if (!db || !uid) { toast("Connect Firebase first. See the README setup guide."); return false; }
   if (!nickname) { toast("Pick a nickname first."); $("nickInput").focus(); return false; }
@@ -1176,12 +1468,13 @@ if (!configReady) {
         if (nickname) { showNickDisplay(); setLocked(false); goOnline(); } else { showNickForm(false); setLocked(true); }
         renderAll();
       });
-      const watch = (path, q) => onValue(q, snap => { state[path] = snap.val() || (path === "replies" || path === "reactions" ? {} : null); renderAll(); });
+      const watch = (path, q) => onValue(q, snap => { state[path] = snap.val() || (path === "replies" || path === "reactions" || path === "proofs" ? {} : null); renderAll(); });
       watch("dares", query(ref(db, "dares"), limitToLast(60)));
       watch("photos", query(ref(db, "photos"), limitToLast(60)));
       watch("updates", query(ref(db, "updates"), limitToLast(60)));
       watch("chat", query(ref(db, "chat"), limitToLast(100)));
       watch("replies", ref(db, "replies"));
+      watch("proofs", ref(db, "proofs"));
       watch("reactions", ref(db, "reactions"));
     });
     signInAnonymously(auth).catch(error => {
