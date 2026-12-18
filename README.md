@@ -12,6 +12,8 @@ A responsive, static-hosted Secret Santa community page with:
 - Profile pictures: fun emoji avatars or an uploaded picture
 - Nicknames with emojis and spaces (2–20 characters)
 - Dare proofs: ✅ Done it! on every dare, plus a Proof Wall tab
+- Dare of the Day (most reactions on a dare posted today), Trending dares and Top Santas side panels
+- See who reacted to any post (tap 👀)
 - Private 1-to-1 messages between nicknames (tap someone in Team pulse, or the 💬 button)
 - Voice notes (up to 60 seconds) on dares, updates and replies
 - GIFs on dares, updates, the photo wall and replies: search GIPHY (needs a free key) or upload your own GIF up to 1 MB

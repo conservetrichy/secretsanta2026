@@ -1163,3 +1163,88 @@ body.dm-open .dm-fab { display: none; }
 .media-grid.small .media.loading { min-height: 90px; width: auto; }
 .media-grid:not(.small) { max-width: 560px; }
 .media-large.media-grid, .media-grid.large { max-width: 720px; }
+
+/* ---------- Who reacted ---------- */
+.who-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 999px; cursor: pointer;
+  font: 500 12px "Inter", sans-serif; color: var(--muted); background: transparent; border: 1px solid transparent; max-width: 220px;
+}
+.who-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.who-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-pop { display: block !important; width: min(340px, calc(100vw - 16px)); max-height: 360px; overflow-y: auto; padding: 12px; }
+.who-title { font-size: 12px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); margin: 0 2px 10px; }
+.who-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 2px; border-top: 1px solid var(--border); }
+.who-emoji { font-size: 20px; line-height: 28px; width: 26px; text-align: center; flex: none; }
+.who-people { display: flex; flex-wrap: wrap; gap: 6px; }
+.who-person { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 3px; border-radius: 99px; font-size: 12px; color: #dbe6ff; background: rgba(24,52,99,.45); border: 1px solid var(--blue-line); }
+.who-av { width: 22px; height: 22px; border-radius: 50%; font-size: 10px; }
+
+/* ---------- Three-column layout + Dare of the Day ---------- */
+.community-layout { position: relative; z-index: 1; }
+.side { display: none; }
+.dotd-inline { margin-bottom: 18px; }
+@media (min-width: 1280px) {
+  .community-layout {
+    display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 880px) minmax(0, 300px);
+    justify-content: center; gap: 24px; max-width: 1560px; margin: 0 auto; padding: 0 24px;
+  }
+  .community-layout > .community { max-width: none; margin: 0; padding-left: 0; padding-right: 0; }
+  .side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 84px; align-self: start; padding-top: 112px; max-height: calc(100vh - 20px); overflow-y: auto; scrollbar-width: none; }
+  .dotd-inline { display: none; }
+}
+.dotd {
+  position: relative; padding: 18px; border-radius: 18px; overflow: hidden;
+  background: radial-gradient(120% 80% at 0% 0%, rgba(242,196,109,.22), transparent 60%), linear-gradient(160deg, #1a2a4a, #0c1526 70%);
+  border: 1px solid rgba(242,196,109,.45); box-shadow: 0 20px 40px -24px rgba(242,196,109,.5);
+}
+.dotd::after { content: "✦"; position: absolute; right: 14px; top: 8px; font-size: 54px; color: rgba(242,196,109,.12); pointer-events: none; }
+.dotd.champ { border-color: rgba(169,195,245,.4); background: radial-gradient(120% 80% at 0% 0%, rgba(111,160,242,.2), transparent 60%), linear-gradient(160deg, #18294a, #0c1526 70%); }
+.dotd-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+.dotd-crown { font-size: 34px; filter: drop-shadow(0 4px 10px rgba(242,196,109,.45)); }
+.dotd-titles { display: flex; flex-direction: column; }
+.dotd-titles strong { font: 400 26px/1.05 "Instrument Serif", Georgia, serif; color: #f6dfa6; }
+.dotd.champ .dotd-titles strong { color: #cfe0ff; }
+.dotd-titles span { font-size: 12px; color: var(--muted); }
+.dotd-text { margin: 0 0 12px; font: 500 16px/1.45 "Inter", sans-serif; color: var(--text); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.dotd-by { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--blue-text); margin-bottom: 14px; }
+.dotd-av { width: 26px; height: 26px; }
+.dotd-stats { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(6,11,22,.45); border: 1px solid var(--border); margin-bottom: 10px; }
+.dotd-score { display: flex; flex-direction: column; line-height: 1; }
+.dotd-score b { font: 400 36px/1 "Instrument Serif", Georgia, serif; color: #f6dfa6; }
+.dotd-score span { font-size: 11px; color: var(--dim); margin-top: 3px; }
+.dotd-emojis { display: flex; flex-wrap: wrap; gap: 6px; }
+.dotd-emojis span { padding: 3px 8px; border-radius: 99px; font-size: 12px; background: rgba(24,52,99,.5); border: 1px solid var(--blue-line); }
+.dotd-meta { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+.dotd-go { width: 100%; }
+.dotd-empty { margin: 0; font-size: 14px; color: var(--muted); }
+.dotd-runner {
+  display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 12px; padding: 9px 10px; border-radius: 10px; cursor: pointer; text-align: left;
+  font: inherit; font-size: 12px; color: var(--muted); background: rgba(6,11,22,.35); border: 1px solid var(--border);
+}
+.dotd-runner:hover { color: var(--text); }
+.dotd-runner span:first-child { flex: none; }
+.dotd-runner-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dotd-runner b { color: #f6dfa6; }
+
+.side-card { padding: 14px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); }
+.side-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.side-head strong { font-size: 15px; }
+.side-head span { font-size: 11px; color: var(--dim); }
+.side-empty { margin: 4px 2px; font-size: 13px; color: var(--dim); }
+.trend-item, .santa-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; border-radius: 10px; text-align: left;
+  font: inherit; color: var(--text); background: transparent; border: 1px solid transparent;
+}
+.trend-item { cursor: pointer; }
+.trend-item:hover { background: rgba(24,52,99,.35); border-color: var(--border); }
+.trend-rank { width: 22px; flex: none; text-align: center; font-size: 14px; font-weight: 700; color: var(--dim); }
+.trend-text { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trend-score { flex: none; font-size: 12px; font-weight: 600; color: #f6dfa6; }
+.santa-item.me { background: rgba(43,182,115,.08); border-color: rgba(43,182,115,.25); }
+.santa-av { width: 26px; height: 26px; }
+.santa-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1279px) {
+  .dotd { padding: 16px; }
+  .dotd-text { -webkit-line-clamp: 3; }
+  .dotd-go { width: auto; }
+}

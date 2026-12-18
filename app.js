@@ -91,12 +91,23 @@ document.body.append(pop);
 let popAnchor = null;
 function openPop(anchor, items, onPick, cols = 8) {
   if (popAnchor === anchor && !pop.hidden) { closePop(); return; }
+  pop.className = "emoji-pop"; pop.setAttribute("aria-label", "Pick an emoji");
   pop.replaceChildren(...items.map(([value, label, title]) => {
     const b = el("button", "", label); b.type = "button"; if (title) b.title = title;
     b.addEventListener("click", () => { closePop(); onPick(value); });
     return b;
   }));
   pop.style.gridTemplateColumns = `repeat(${cols}, 38px)`;
+  placePop(anchor);
+}
+function openListPop(anchor, nodes, label) {
+  if (popAnchor === anchor && !pop.hidden) { closePop(); return; }
+  pop.className = "emoji-pop list-pop"; pop.setAttribute("aria-label", label);
+  pop.style.gridTemplateColumns = "";
+  pop.replaceChildren(...nodes);
+  placePop(anchor);
+}
+function placePop(anchor) {
   pop.hidden = false; popAnchor = anchor;
   const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
   const vw = document.documentElement.clientWidth;
@@ -624,6 +635,8 @@ function reactionRow(postId) {
     b.type = "button"; b.title = on ? "Remove your reaction" : title;
     b.setAttribute("aria-pressed", String(on));
     b.append(el("span", "", emo), el("b", "", String(n)));
+    const names = Object.keys(data[key] || {}).map(nameOf);
+    b.title = (on ? "Tap to remove your reaction. " : "") + `${emo} ${names.slice(0, 8).join(", ")}${names.length > 8 ? ` +${names.length - 8}` : ""}`;
     b.addEventListener("click", () => toggleReaction(postId, key));
     wrap.append(b);
   }
@@ -631,7 +644,42 @@ function reactionRow(postId) {
   add.innerHTML = '<span aria-hidden="true">😊</span><span aria-hidden="true">+</span>';
   add.addEventListener("click", () => openPop(add, REACTIONS.map(([k, e, t]) => [k, e, t]), key => toggleReaction(postId, key), 6));
   wrap.append(add);
+  const people = reactorsOf(postId);
+  if (people.length) {
+    const who = el("button", "who-btn"); who.type = "button";
+    const first = people.slice(0, 2).map(id => id === uid ? "You" : nameOf(id));
+    who.append(el("span", "who-eyes", "👀"), el("span", "who-text", first.join(", ") + (people.length > 2 ? ` +${people.length - 2}` : "")));
+    who.title = "See who reacted"; who.setAttribute("aria-label", `See who reacted (${people.length})`);
+    who.addEventListener("click", () => openWho(who, postId));
+    wrap.append(who);
+  }
   return wrap;
+}
+const nameOf = (id) => safeText(presenceData[id]?.nick || "A Santa", 60);
+function reactorsOf(postId) {
+  const set = new Set();
+  for (const users of Object.values(state.reactions?.[postId] || {})) for (const u of Object.keys(users || {})) set.add(u);
+  return [...set];
+}
+function openWho(anchor, postId) {
+  const data = state.reactions?.[postId] || {};
+  const nodes = [el("div", "who-title", `Reactions · ${plural(reactorsOf(postId).length, "person", "people")}`)];
+  for (const [key, emo, title] of REACTIONS) {
+    const ids = Object.keys(data[key] || {});
+    if (!ids.length) continue;
+    const row = el("div", "who-row");
+    row.append(el("span", "who-emoji", emo));
+    const list = el("div", "who-people");
+    ids.sort((a, b) => (a === uid ? -1 : b === uid ? 1 : nameOf(a).localeCompare(nameOf(b))));
+    for (const id of ids) {
+      const chip = el("span", "who-person");
+      chip.append(avatarEl(id, nameOf(id), "who-av"), el("span", "", id === uid ? `${nameOf(id)} (you)` : nameOf(id)));
+      list.append(chip);
+    }
+    row.append(list);
+    nodes.push(row);
+  }
+  openListPop(anchor, nodes, "Who reacted");
 }
 
 /* ---------- replies ---------- */
@@ -887,18 +935,107 @@ function renderProofWall() {
     const ctx = el("button", "proof-ctx"); ctx.type = "button";
     ctx.append(el("span", "proof-ctx-label", "🎯 Dare"), el("span", "proof-ctx-text", safeText(dare.text || (dare.voice ? "🎤 Voice dare" : (imageIdsOf(dare).length || gifUrlsOf(dare).length) ? "📷 Photo dare" : "Dare"), 140)));
     ctx.title = "Open this dare";
-    ctx.addEventListener("click", () => {
-      openProofs.add(dareId);
-      document.querySelector('.tab[data-panel="wallPanel"]').click();
-      renderAll();
-      const c = cards.dares.get(dareId);
-      if (c) { c.scrollIntoView({ behavior: "smooth", block: "center" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 1600); }
-    });
+    ctx.addEventListener("click", () => jumpToDare(dareId, true));
     card.append(ctx, proofRow(dareId, pid, r));
     return card;
   }));
 }
-function renderAll() { renderFeed("dares"); renderFeed("photos"); renderFeed("updates"); renderChat(); renderProofWall(); }
+function jumpToDare(dareId, withProofs) {
+  if (withProofs) openProofs.add(dareId);
+  document.querySelector('.tab[data-panel="wallPanel"]').click();
+  renderAll();
+  const c = cards.dares.get(dareId);
+  if (c) { c.scrollIntoView({ behavior: "smooth", block: "center" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 1600); }
+}
+
+/* ---------- Dare of the Day + leaderboards ---------- */
+const reactCount = (id) => Object.values(state.reactions?.[id] || {}).reduce((n, u) => n + Object.keys(u || {}).length, 0);
+const dareLabel = (d) => safeText(d.text || (d.voice ? "🎤 Voice dare" : (imageIdsOf(d).length || gifUrlsOf(d).length) ? "📷 Photo dare" : "Dare"), 160);
+function scoredDares() {
+  return Object.entries(state.dares || {}).filter(([, d]) => d && typeof d === "object").map(([id, d]) => ({
+    id, d, score: reactCount(id),
+    proofs: Object.keys(state.proofs?.[id] || {}).length,
+    replies: Object.keys(state.replies?.[id] || {}).length,
+  }));
+}
+const rankDares = (a, b) => b.score - a.score || b.proofs - a.proofs || b.replies - a.replies || (a.d.createdAt || 0) - (b.d.createdAt || 0);
+function topEmojis(id) {
+  const data = state.reactions?.[id] || {};
+  return REACTIONS.map(([k, e]) => [e, Object.keys(data[k] || {}).length]).filter(([, n]) => n).sort((a, b) => b[1] - a[1]).slice(0, 4);
+}
+function dotdCard(target) {
+  const all = scoredDares();
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const today = all.filter(x => (x.d.createdAt || 0) >= midnight.getTime() && x.score > 0).sort(rankDares);
+  let win = today[0], champ = false;
+  if (!win) { win = all.filter(x => x.score > 0).sort(rankDares)[0]; champ = !!win; }
+  const box = el("div", "dotd" + (champ ? " champ" : ""));
+  const head = el("div", "dotd-head");
+  head.append(el("span", "dotd-crown", champ ? "👑" : "🏆"), el("div", "dotd-titles"));
+  head.lastChild.append(el("strong", "", champ ? "Reigning champion" : "Dare of the Day"),
+    el("span", "", champ ? "No dare posted today has reactions yet. React to crown today's winner!" : "Most reactions on a dare posted today"));
+  box.append(head);
+  if (!win) {
+    box.append(el("p", "dotd-empty", "The crown is up for grabs. React to your favourite dare to pick today's winner! 🎯"));
+    target.replaceChildren(box); return;
+  }
+  const quote = el("p", "dotd-text", dareLabel(win.d));
+  const by = el("div", "dotd-by");
+  by.append(avatarEl(win.d.uid, win.d.alias || "Anonymous", "dotd-av"), el("span", "", safeText(win.d.alias || "Anonymous", 60) + (win.d.uid === uid ? " (you!)" : "")));
+  const stats = el("div", "dotd-stats");
+  const big = el("div", "dotd-score"); big.append(el("b", "", String(win.score)), el("span", "", win.score === 1 ? "reaction" : "reactions"));
+  const em = el("div", "dotd-emojis"); for (const [e, n] of topEmojis(win.id)) em.append(el("span", "", `${e} ${n}`));
+  stats.append(big, em);
+  const meta = el("div", "dotd-meta", [win.proofs ? `✅ ${plural(win.proofs, "proof", "proofs")}` : "", win.replies ? `💬 ${plural(win.replies, "reply", "replies")}` : ""].filter(Boolean).join(" · ") || "Be the first to do it ✅");
+  const go = el("button", "btn btn-green btn-sm dotd-go", "Open dare ↗"); go.type = "button";
+  go.addEventListener("click", () => jumpToDare(win.id, false));
+  box.append(quote, by, stats, meta, go);
+  if (!champ && today.length > 1) {
+    const ru = today[1];
+    const r = el("button", "dotd-runner"); r.type = "button";
+    r.append(el("span", "", "🥈 Runner-up"), el("span", "dotd-runner-text", dareLabel(ru.d)), el("b", "", String(ru.score)));
+    r.addEventListener("click", () => jumpToDare(ru.id, false));
+    box.append(r);
+  }
+  target.replaceChildren(box);
+}
+function renderSidebars() {
+  dotdCard($("dotdSide"));
+  dotdCard($("dotdInline"));
+  // trending: today, else last 7 days
+  const all = scoredDares().filter(x => x.score > 0);
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  let list = all.filter(x => (x.d.createdAt || 0) >= midnight.getTime()).sort(rankDares), span = "today";
+  if (list.length < 3) { list = all.filter(x => (x.d.createdAt || 0) >= Date.now() - 7 * 864e5).sort(rankDares); span = "this week"; }
+  $("trendSpan").textContent = span;
+  const tl = $("trendList");
+  if (!list.length) tl.replaceChildren(el("p", "side-empty", "No reactions yet. Be the first to react! 😂"));
+  else tl.replaceChildren(...list.slice(0, 5).map((x, i) => {
+    const b = el("button", "trend-item"); b.type = "button";
+    b.append(el("span", "trend-rank", ["🥇", "🥈", "🥉", "4", "5"][i]), el("span", "trend-text", dareLabel(x.d)), el("span", "trend-score", `🔥 ${x.score}`));
+    b.addEventListener("click", () => jumpToDare(x.id, false));
+    return b;
+  }));
+  // top Santas: reactions received on all their posts
+  const totals = new Map();
+  for (const kind of ["dares", "photos", "updates"]) for (const [id, p] of Object.entries(state[kind] || {})) {
+    if (!p || typeof p.uid !== "string") continue;
+    const n = reactCount(id); if (!n) continue;
+    const t = totals.get(p.uid) || { n: 0, name: p.alias };
+    t.n += n; totals.set(p.uid, t);
+  }
+  const top = [...totals.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 5);
+  const sl = $("santaList");
+  if (!top.length) sl.replaceChildren(el("p", "side-empty", "Post a dare or photo to get on the board 🎅"));
+  else sl.replaceChildren(...top.map(([id, t], i) => {
+    const row = el("div", "santa-item" + (id === uid ? " me" : ""));
+    const name = presenceData[id]?.nick || t.name || "A Santa";
+    row.append(el("span", "trend-rank", ["🥇", "🥈", "🥉", "4", "5"][i]), avatarEl(id, name, "santa-av"), el("span", "santa-name", safeText(name, 60) + (id === uid ? " (you)" : "")), el("span", "trend-score", `❤️ ${t.n}`));
+    return row;
+  }));
+}
+function renderAll() { renderFeed("dares"); renderFeed("photos"); renderFeed("updates"); renderChat(); renderProofWall(); renderSidebars(); }
+setInterval(() => { if (db) renderSidebars(); }, 5 * 60 * 1000); // roll over at midnight
 
 /* ---------- nickname & locking ---------- */
 const MAIN_INPUTS = ["dareInput", "updateInput", "chatInput", "photoCaption"];
